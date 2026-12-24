@@ -43,6 +43,8 @@ add_library(wkak_core STATIC
     src/core/Math.hpp
     src/core/Document.hpp
     src/core/Document.cpp
+    src/core/InkBuilder.hpp
+    src/core/InkBuilder.cpp
 )
 target_include_directories(wkak_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(wkak_core PUBLIC wkak_compile_options)
@@ -54,6 +56,8 @@ add_library(wkak_render STATIC
     src/platform/ComPtr.hpp
     src/render/GraphicsDevice.hpp
     src/render/GraphicsDevice.cpp
+    src/render/CoreOrbShader.hpp
+    src/render/CoreOrbShader.cpp
     src/render/CanvasRenderer.hpp
     src/render/CanvasRenderer.cpp
 )
@@ -61,6 +65,7 @@ target_include_directories(wkak_render PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(wkak_render PUBLIC
     wkak_core
     d3d11
+    d3dcompiler
     dxgi
     d2d1
     dwrite

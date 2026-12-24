@@ -1,5 +1,7 @@
 #include "render/CanvasRenderer.hpp"
 
+#include "core/InkBuilder.hpp"
+
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
@@ -66,10 +68,14 @@ bool CanvasRenderer::Initialize(GraphicsDevice& gfx) {
     }
     m_hintFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
+    // Optional: falls back smoothly to vector orb if shader init ever fails.
+    m_orbShader.Initialize(gfx);
+
     return true;
 }
 
 void CanvasRenderer::Shutdown() noexcept {
+    m_orbShader.Shutdown();
     m_hintFormat.Reset();
     m_titleFormat.Reset();
     m_roundStroke.Reset();
@@ -78,20 +84,31 @@ void CanvasRenderer::Shutdown() noexcept {
 }
 
 void CanvasRenderer::Render(GraphicsDevice& gfx, const RenderState& state) {
+    const float w = gfx.LogicalWidth();
+    const float h = gfx.LogicalHeight();
+    const CanvasLayout layout = CanvasLayout::Compute(w, h);
+
+    // 1. Pre-pass: render native D3D11 raymarched 3D orb BEFORE Direct2D BeginDraw().
+    if (m_orbShader.IsReady()) {
+        Vec2 ptrDir{0.0f, 0.0f};
+        if (state.cursorInside) {
+            ptrDir.x = Clamp((state.cursorPos.x - layout.orbCenter.x) / std::max(120.0f, w * 0.5f), -1.0f, 1.0f);
+            ptrDir.y = Clamp((layout.orbCenter.y - state.cursorPos.y) / std::max(120.0f, h * 0.5f), -1.0f, 1.0f);
+        }
+        const ColorRGBA orbTint = state.isErasing ? ColorRGBA::FromHex(0xFB7185) : state.activeColor;
+        const float energy = state.orbEnergy + (state.isDrawing ? 0.55f : 0.0f) + (state.isErasing ? 0.75f : 0.0f);
+        m_orbShader.Update(gfx, {state.elapsedTime, energy, ptrDir, orbTint});
+    }
+
     if (!gfx.BeginDraw()) {
         return;
     }
 
     auto* ctx = gfx.D2DContext();
-    const float w = gfx.LogicalWidth();
-    const float h = gfx.LogicalHeight();
     const float alpha = Clamp(state.entranceAlpha, 0.0f, 1.0f);
-    const CanvasLayout layout = CanvasLayout::Compute(w, h);
 
-    // Card tint remains full-window to match native DWM acrylic corners cleanly.
     DrawCardBackdrop(ctx, w, h, 1.0f);
 
-    // Spring-animated interior layer (instant zero-flicker summon feel).
     const D2D1::Matrix3x2F springXform =
         D2D1::Matrix3x2F::Scale(state.entranceScale, state.entranceScale, D2D1::Point2F(w * 0.5f, h * 0.5f)) *
         D2D1::Matrix3x2F::Translation(0.0f, state.entranceOffsetY);
@@ -99,16 +116,28 @@ void CanvasRenderer::Render(GraphicsDevice& gfx, const RenderState& state) {
 
     DrawDotGrid(ctx, w, h, alpha);
 
-    // Clip ink neatly below the top bar.
+    // Clip ink neatly below the header.
     const D2D1_RECT_F canvasClip = D2D1::RectF(0.0f, CanvasLayout::kHeaderHeight, w, h);
     ctx->PushAxisAlignedClip(canvasClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
+    // Two-pass rendering: Highlighters sit cleanly UNDER crisp ink strokes!
     if (state.document) {
         for (const auto& stroke : state.document->Strokes()) {
-            DrawStroke(ctx, m_d2dFactory.Get(), stroke, alpha);
+            if (stroke.tool == ToolType::Highlighter) {
+                DrawStroke(ctx, m_d2dFactory.Get(), stroke, true, alpha);
+            }
         }
-        if (state.document->HasActiveStroke()) {
-            DrawStroke(ctx, m_d2dFactory.Get(), state.document->ActiveStroke(), alpha);
+        if (state.document->HasActiveStroke() && state.document->ActiveStroke().tool == ToolType::Highlighter) {
+            DrawStroke(ctx, m_d2dFactory.Get(), state.document->ActiveStroke(), false, alpha);
+        }
+
+        for (const auto& stroke : state.document->Strokes()) {
+            if (stroke.tool != ToolType::Highlighter) {
+                DrawStroke(ctx, m_d2dFactory.Get(), stroke, true, alpha);
+            }
+        }
+        if (state.document->HasActiveStroke() && state.document->ActiveStroke().tool != ToolType::Highlighter) {
+            DrawStroke(ctx, m_d2dFactory.Get(), state.document->ActiveStroke(), false, alpha);
         }
     }
 
@@ -123,20 +152,16 @@ void CanvasRenderer::Render(GraphicsDevice& gfx, const RenderState& state) {
 }
 
 void CanvasRenderer::DrawCardBackdrop(ID2D1DeviceContext* ctx, float w, float h, float alpha) {
-    // Translucent dark obsidian tint layered above Win11 Desktop Acrylic.
-    // Keeps high legibility even if Transparency Effects are disabled in OS settings.
     const D2D1_ROUNDED_RECT outer =
         D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, w, h), CanvasLayout::kCornerRadius, CanvasLayout::kCornerRadius);
     m_brush->SetColor(Hex(0x0D1017, 0.72f * alpha));
     ctx->FillRoundedRectangle(outer, m_brush.Get());
 
-    // Subtle specular rim highlight.
     const D2D1_ROUNDED_RECT rim = D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f),
                                                     CanvasLayout::kCornerRadius, CanvasLayout::kCornerRadius);
     m_brush->SetColor(Hex(0xFFFFFF, 0.11f * alpha));
     ctx->DrawRoundedRectangle(rim, m_brush.Get(), 1.0f);
 
-    // Faint hairline under the invisible drag header.
     m_brush->SetColor(Hex(0xFFFFFF, 0.06f * alpha));
     ctx->DrawLine(D2D1::Point2F(12.0f, CanvasLayout::kHeaderHeight),
                   D2D1::Point2F(w - 12.0f, CanvasLayout::kHeaderHeight), m_brush.Get(), 1.0f);
@@ -152,48 +177,55 @@ void CanvasRenderer::DrawDotGrid(ID2D1DeviceContext* ctx, float w, float h, floa
     }
 }
 
-void CanvasRenderer::DrawLivingOrbPlaceholder(ID2D1DeviceContext* ctx, const Vec2& center,
-                                              const ColorRGBA& accent, float time, bool active, float alpha) {
-    // Temporary GPU vector glow (upgraded to 3D raymarched HLSL Living Core shader in Commit 05).
-    const float breathe = 0.5f + 0.5f * std::sin(time * (active ? 6.0f : 2.3f));
-    const float outerR = (active ? 11.5f : 9.5f) + breathe * 1.8f;
+void CanvasRenderer::DrawLivingOrb(ID2D1DeviceContext* ctx, const Vec2& center, const ColorRGBA& accent,
+                                   float time, float energy, float alpha) {
+    if (m_orbShader.IsReady() && m_orbShader.Bitmap()) {
+        // Draw generous footprint so volumetric bloom spills softly across the glass bezel.
+        constexpr float kHalfSize = 31.0f;
+        const D2D1_RECT_F dst = D2D1::RectF(center.x - kHalfSize, center.y - kHalfSize,
+                                            center.x + kHalfSize, center.y + kHalfSize);
+        ctx->DrawBitmap(m_orbShader.Bitmap(), dst, alpha, D2D1_INTERPOLATION_MODE_LINEAR);
+        return;
+    }
 
-    m_brush->SetColor(ToD2D(accent, (active ? 0.30f : 0.18f) * alpha));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(center.x, center.y), outerR, outerR), m_brush.Get());
-
-    m_brush->SetColor(ToD2D(accent, 0.95f * alpha));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(center.x, center.y), 5.6f + breathe * 0.4f, 5.6f + breathe * 0.4f),
+    // Fallback vector glow if shader compilation is unavailable.
+    const float breathe = 0.5f + 0.5f * std::sin(time * (2.3f + energy * 3.0f));
+    m_brush->SetColor(ToD2D(accent, 0.24f * alpha));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(center.x, center.y), 11.0f + breathe * 1.5f, 11.0f + breathe * 1.5f),
                      m_brush.Get());
-
-    // Specular jewel catchlight.
-    m_brush->SetColor(Hex(0xFFFFFF, 0.75f * alpha));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(center.x - 1.9f, center.y - 1.9f), 1.7f, 1.7f), m_brush.Get());
+    m_brush->SetColor(ToD2D(accent, 0.95f * alpha));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(center.x, center.y), 6.0f, 6.0f), m_brush.Get());
 }
 
 void CanvasRenderer::DrawHeader(ID2D1DeviceContext* ctx, const CanvasLayout& layout, const RenderState& state,
                                 float w, float alpha) {
-    const Vec2 orbCenter{
-        layout.orbCenterRect.x + layout.orbCenterRect.w * 0.5f,
-        layout.orbCenterRect.y + layout.orbCenterRect.h * 0.5f,
-    };
-    DrawLivingOrbPlaceholder(ctx, orbCenter, state.activeColor, state.elapsedTime,
-                             state.isDrawing || state.isErasing, alpha);
+    const ColorRGBA orbTint = state.isErasing ? ColorRGBA::FromHex(0xFB7185) : state.activeColor;
+    DrawLivingOrb(ctx, layout.orbCenter, orbTint, state.elapsedTime, state.orbEnergy, alpha);
 
     // Wordmark.
-    m_brush->SetColor(Hex(0xE2E8F0, 0.88f * alpha));
+    m_brush->SetColor(Hex(0xE2E8F0, 0.90f * alpha));
     ctx->DrawTextW(L"WoKak", 5, m_titleFormat.Get(),
-                   D2D1::RectF(36.0f, 0.0f, 120.0f, CanvasLayout::kHeaderHeight), m_brush.Get());
+                   D2D1::RectF(42.0f, 0.0f, 120.0f, CanvasLayout::kHeaderHeight), m_brush.Get());
 
-    // Tiny stroke count badge.
-    if (state.document && !state.document->Strokes().empty()) {
-        wchar_t countBuf[32]{};
-        const int n = swprintf_s(countBuf, L"%zu", state.document->Strokes().size());
-        m_brush->SetColor(Hex(0x94A3B8, 0.65f * alpha));
-        ctx->DrawTextW(countBuf, static_cast<UINT32>(n), m_hintFormat.Get(),
-                       D2D1::RectF(90.0f, 0.0f, w - 90.0f, CanvasLayout::kHeaderHeight), m_brush.Get());
+    // Stroke count + active marker badge.
+    wchar_t metaBuf[64]{};
+    const size_t count = state.document ? state.document->Strokes().size() : 0;
+    int metaLen = 0;
+    if (state.activeTool == ToolType::Highlighter && count > 0) {
+        metaLen = swprintf_s(metaBuf, L"MARK  ·  %zu", count);
+    } else if (state.activeTool == ToolType::Highlighter) {
+        metaLen = swprintf_s(metaBuf, L"MARK");
+    } else if (count > 0) {
+        metaLen = swprintf_s(metaBuf, L"%zu", count);
+    }
+    if (metaLen > 0) {
+        m_brush->SetColor(state.activeTool == ToolType::Highlighter ? ToD2D(state.activeColor, 0.85f * alpha)
+                                                                    : Hex(0x94A3B8, 0.65f * alpha));
+        ctx->DrawTextW(metaBuf, static_cast<UINT32>(metaLen), m_hintFormat.Get(),
+                       D2D1::RectF(96.0f, 0.0f, w - 90.0f, CanvasLayout::kHeaderHeight), m_brush.Get());
     }
 
-    // Clear button (trash-like X/sweep icon).
+    // Clear button.
     const D2D1_ROUNDED_RECT clearRect = D2D1::RoundedRect(
         D2D1::RectF(layout.clearBtn.x, layout.clearBtn.y, layout.clearBtn.Right(), layout.clearBtn.Bottom()),
         6.0f, 6.0f);
@@ -231,25 +263,23 @@ void CanvasRenderer::DrawHeader(ID2D1DeviceContext* ctx, const CanvasLayout& lay
 }
 
 void CanvasRenderer::DrawStroke(ID2D1DeviceContext* ctx, ID2D1Factory1* factory, const Stroke& stroke,
-                                float alpha) {
+                                bool isComplete, float alpha) {
     if (stroke.points.empty() || !factory) {
         return;
     }
-    const float toolAlpha = (stroke.tool == ToolType::Highlighter) ? 0.35f : 1.0f;
+    const bool isHighlighter = (stroke.tool == ToolType::Highlighter);
+    const float toolAlpha = isHighlighter ? 0.28f : 1.0f;
     m_brush->SetColor(ToD2D(stroke.color, toolAlpha * alpha));
 
     if (stroke.points.size() == 1) {
-        const float r = stroke.baseWidth * 0.5f;
+        const float r = (isHighlighter ? stroke.baseWidth * 3.8f : stroke.baseWidth) * 0.5f;
         const auto& p = stroke.points[0].pos;
         ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(p.x, p.y), r, r), m_brush.Get());
         return;
     }
 
-    if (stroke.points.size() == 2) {
-        const auto& a = stroke.points[0].pos;
-        const auto& b = stroke.points[1].pos;
-        ctx->DrawLine(D2D1::Point2F(a.x, a.y), D2D1::Point2F(b.x, b.y), m_brush.Get(), stroke.baseWidth,
-                      m_roundStroke.Get());
+    const auto polygon = InkBuilder::BuildRibbonPolygon(stroke, isComplete);
+    if (polygon.size() < 3) {
         return;
     }
 
@@ -262,19 +292,16 @@ void CanvasRenderer::DrawStroke(ID2D1DeviceContext* ctx, ID2D1Factory1* factory,
         return;
     }
 
-    const auto& pts = stroke.points;
-    sink->BeginFigure(D2D1::Point2F(pts[0].pos.x, pts[0].pos.y), D2D1_FIGURE_BEGIN_HOLLOW);
-    for (size_t i = 1; i + 1 < pts.size(); ++i) {
-        const Vec2 mid = (pts[i].pos + pts[i + 1].pos) * 0.5f;
-        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
-            D2D1::Point2F(pts[i].pos.x, pts[i].pos.y), D2D1::Point2F(mid.x, mid.y)));
+    // Winding fill prevents hollow bowtie holes when a thick ribbon overlaps itself.
+    sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+    sink->BeginFigure(D2D1::Point2F(polygon[0].x, polygon[0].y), D2D1_FIGURE_BEGIN_FILLED);
+    for (size_t i = 1; i < polygon.size(); ++i) {
+        sink->AddLine(D2D1::Point2F(polygon[i].x, polygon[i].y));
     }
-    const auto& last = pts.back().pos;
-    sink->AddLine(D2D1::Point2F(last.x, last.y));
-    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
 
     if (SUCCEEDED(sink->Close())) {
-        ctx->DrawGeometry(geo.Get(), m_brush.Get(), stroke.baseWidth, m_roundStroke.Get());
+        ctx->FillGeometry(geo.Get(), m_brush.Get());
     }
 }
 
@@ -283,27 +310,31 @@ void CanvasRenderer::DrawCursorHalo(ID2D1DeviceContext* ctx, const RenderState& 
         return;
     }
     if (state.isErasing) {
-        m_brush->SetColor(Hex(0xFB7185, 0.70f * alpha));
+        m_brush->SetColor(Hex(0xFB7185, 0.72f * alpha));
         ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(state.cursorPos.x, state.cursorPos.y), 14.0f, 14.0f),
-                         m_brush.Get(), 1.25f);
+                         m_brush.Get(), 1.3f);
         return;
     }
-    const float r = Clamp(state.activeWidth * 0.5f, 1.5f, 18.0f);
+    const bool isHighlighter = (state.activeTool == ToolType::Highlighter);
+    const float r = isHighlighter ? Clamp(state.activeWidth * 1.9f, 5.0f, 34.0f)
+                                  : Clamp(state.activeWidth * 0.5f, 1.5f, 18.0f);
     m_brush->SetColor(ToD2D(state.activeColor, (state.isDrawing ? 0.35f : 0.65f) * alpha));
     ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(state.cursorPos.x, state.cursorPos.y), r + 3.0f, r + 3.0f),
-                     m_brush.Get(), 1.1f);
+                     m_brush.Get(), isHighlighter ? 1.5f : 1.1f);
 }
 
 void CanvasRenderer::DrawFooterHints(ID2D1DeviceContext* ctx, float w, float h, const RenderState& state,
                                      float alpha) {
-    // Fade hints back while actively drawing so canvas stays distraction-free.
-    const float hintAlpha = (state.isDrawing || state.isErasing ? 0.16f : 0.52f) * alpha;
-    wchar_t buf[128]{};
-    const int n = swprintf_s(buf, L"LMB Draw  ·  RMB Erase  ·  1-4 Color  ·  [ ] %.0fpx  ·  Ctrl+Z Undo  ·  Esc Hide",
-                             state.activeWidth);
-    m_brush->SetColor(Hex(0x94A3B8, hintAlpha));
-    ctx->DrawTextW(buf, static_cast<UINT32>(n), m_hintFormat.Get(),
-                   D2D1::RectF(14.0f, h - 26.0f, w - 14.0f, h - 6.0f), m_brush.Get());
+    const float hintAlpha = (state.isDrawing || state.isErasing ? 0.14f : 0.52f) * alpha;
+    wchar_t buf[160]{};
+    const int n = swprintf_s(
+        buf, L"LMB Draw  ·  RMB Erase  ·  H Marker  ·  1-4 Color  ·  [ ] %.0fpx  ·  Ctrl+Z Undo  ·  Esc Hide",
+        state.activeWidth);
+    if (n > 0) {
+        m_brush->SetColor(Hex(0x94A3B8, hintAlpha));
+        ctx->DrawTextW(buf, static_cast<UINT32>(n), m_hintFormat.Get(),
+                       D2D1::RectF(14.0f, h - 26.0f, w - 14.0f, h - 6.0f), m_brush.Get());
+    }
 }
 
 }  // namespace wkak

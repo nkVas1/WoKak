@@ -5,7 +5,7 @@
 namespace wkak {
 
 void CardDocument::BeginStroke(const Vec2& pos, float pressure, float timestamp, const ColorRGBA& color,
-                               float baseWidth, ToolType tool) {
+                               float baseWidth, ToolType tool, bool hasPressure) {
     if (m_hasActiveStroke) {
         EndStroke();
     }
@@ -14,6 +14,7 @@ void CardDocument::BeginStroke(const Vec2& pos, float pressure, float timestamp,
     m_activeStroke.color = color;
     m_activeStroke.baseWidth = std::max(0.5f, baseWidth);
     m_activeStroke.tool = tool;
+    m_activeStroke.hasPressure = hasPressure;
     m_activeStroke.points.push_back({pos, Clamp(pressure, 0.05f, 1.0f), timestamp});
     m_hasActiveStroke = true;
 }

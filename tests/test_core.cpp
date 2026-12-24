@@ -1,5 +1,6 @@
 #include "core/Document.hpp"
 #include "core/Math.hpp"
+#include "core/InkBuilder.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -101,11 +102,47 @@ void TestDocumentLifecycleAndUndoRedo() {
     CHECK(doc.Strokes().size() == 2);
 }
 
+void TestInkRibbonBuilder() {
+    wkak::Stroke slow;
+    slow.baseWidth = 6.0f;
+    slow.points = {
+        {{0.0f, 0.0f}, 1.0f, 0.0f},
+        {{20.0f, 0.0f}, 1.0f, 0.4f},
+        {{40.0f, 0.0f}, 1.0f, 0.8f},
+    };
+    wkak::Stroke fast;
+    fast.baseWidth = 6.0f;
+    fast.points = {
+        {{0.0f, 0.0f}, 1.0f, 0.0f},
+        {{20.0f, 0.0f}, 1.0f, 0.015f},
+        {{40.0f, 0.0f}, 1.0f, 0.030f},
+    };
+
+    const auto slowPoly = wkak::InkBuilder::BuildRibbonPolygon(slow, true);
+    const auto fastPoly = wkak::InkBuilder::BuildRibbonPolygon(fast, true);
+    CHECK(slowPoly.size() >= 16);
+    CHECK(fastPoly.size() >= 16);
+
+    float maxSlowY = 0.0f;
+    float maxFastY = 0.0f;
+    for (const auto& p : slowPoly) {
+        CHECK(std::isfinite(p.x) && std::isfinite(p.y));
+        maxSlowY = std::max(maxSlowY, std::fabs(p.y));
+    }
+    for (const auto& p : fastPoly) {
+        CHECK(std::isfinite(p.x) && std::isfinite(p.y));
+        maxFastY = std::max(maxFastY, std::fabs(p.y));
+    }
+    // Faster flick must yield a sleeker ribbon than slow deliberate stroke.
+    CHECK(fastPoly.size() > 0 && maxSlowY > maxFastY);
+}
+
 }  // namespace
 
 int main() {
     TestMathAndGeometry();
     TestSpringConvergenceAndStability();
+    TestInkRibbonBuilder();
     TestDocumentLifecycleAndUndoRedo();
     if (g_failures == 0) {
         std::cout << "All WoKak core tests passed.\n";

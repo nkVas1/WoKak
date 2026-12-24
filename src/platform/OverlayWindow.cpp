@@ -60,22 +60,19 @@ bool OverlayWindow::Create(HINSTANCE hInstance) {
         return false;
     }
 
-    const int initW = static_cast<int>(kDefaultWidthDip);
-    const int initH = static_cast<int>(kDefaultHeightDip);
-
     const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
     const DWORD style = WS_POPUP;
 
-    m_hwnd = CreateWindowExW(exStyle, kOverlayClassName, L"WoKak", style, 100, 100, initW, initH,
-                             nullptr, nullptr, hInstance, this);
+    m_hwnd = CreateWindowExW(exStyle, kOverlayClassName, L"WoKak", style, 100, 100,
+                             static_cast<int>(kDefaultWidthDip), static_cast<int>(kDefaultHeightDip), nullptr,
+                             nullptr, hInstance, this);
     if (!m_hwnd) {
         return false;
     }
 
     m_dpi = static_cast<float>(GetDpiForWindow(m_hwnd));
-    const int scaledW = static_cast<int>(kDefaultWidthDip * DpiScale());
-    const int scaledH = static_cast<int>(kDefaultHeightDip * DpiScale());
-    SetWindowPos(m_hwnd, nullptr, 100, 100, scaledW, scaledH, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(m_hwnd, nullptr, 100, 100, static_cast<int>(kDefaultWidthDip * DpiScale()),
+                 static_cast<int>(kDefaultHeightDip * DpiScale()), SWP_NOZORDER | SWP_NOACTIVATE);
 
     ApplyWindows11DwmAttributes();
 
@@ -93,10 +90,10 @@ bool OverlayWindow::Create(HINSTANCE hInstance) {
         return false;
     }
 
-    // Configure crisp, slightly springy entrance motion.
     m_scaleSpring = {1.0f, 0.0f, 1.0f, 440.0f, 27.0f};
     m_offsetYSpring = {0.0f, 0.0f, 0.0f, 460.0f, 29.0f};
     m_alphaSpring = {1.0f, 0.0f, 1.0f, 380.0f, 32.0f};
+    m_orbEnergySpring = {0.0f, 0.0f, 0.0f, 180.0f, 16.0f};
 
     return true;
 }
@@ -125,7 +122,7 @@ void OverlayWindow::ApplyWindows11DwmAttributes() {
     const DWORD cornerPref = DWMWCP_ROUND;
     DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &cornerPref, sizeof(cornerPref));
 
-    const DWORD backdrop = DWMSBT_TRANSIENTWINDOW;  // Native Win11 Desktop Acrylic
+    const DWORD backdrop = DWMSBT_TRANSIENTWINDOW;
     DwmSetWindowAttribute(m_hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
 
     const COLORREF borderColor = RGB(52, 58, 76);
@@ -175,13 +172,13 @@ void OverlayWindow::ShowAtCursor() {
 
     SetWindowPos(m_hwnd, HWND_TOPMOST, x, y, winW, winH, SWP_NOACTIVATE);
 
-    // Prime springs and render frame 0 BEFORE revealing the window (zero flash).
     m_scaleSpring.Snap(0.94f);
     m_scaleSpring.SetTarget(1.0f);
     m_offsetYSpring.Snap(14.0f);
     m_offsetYSpring.SetTarget(0.0f);
     m_alphaSpring.Snap(0.0f);
     m_alphaSpring.SetTarget(1.0f);
+    PulseOrb(1.1f);
 
     m_lastTick = std::chrono::steady_clock::now();
     RenderFrame();
@@ -209,11 +206,17 @@ void OverlayWindow::Hide() {
     if (GetCapture() == m_hwnd) {
         ReleaseCapture();
     }
+    m_activePenId = 0;
     m_visible = false;
     m_cursorInside = false;
     m_hoverClose = false;
     m_hoverClear = false;
     ShowWindow(m_hwnd, SW_HIDE);
+}
+
+void OverlayWindow::PulseOrb(float strength) noexcept {
+    m_orbEnergySpring.value = std::max(m_orbEnergySpring.value, strength);
+    m_orbEnergySpring.SetTarget(0.0f);
 }
 
 LRESULT CALLBACK OverlayWindow::StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -287,7 +290,19 @@ LRESULT OverlayWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             break;
 
+        // Native stylus/pen pressure (Surface Pen, Wacom, XP-Pen, etc.)
+        case WM_POINTERDOWN:
+        case WM_POINTERUPDATE:
+        case WM_POINTERUP:
+            if (HandlePenPointerMessage(msg, wParam)) {
+                return 0;
+            }
+            break;
+
         case WM_MOUSEMOVE:
+            if (m_activePenId != 0) {
+                return 0;
+            }
             UpdatePointerPosition(lParam);
             if (m_isDrawing) {
                 m_doc.AppendStrokePoint(m_cursorPos, 1.0f, m_elapsedTime);
@@ -306,13 +321,18 @@ LRESULT OverlayWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_LBUTTONDOWN: {
+            if (m_activePenId != 0) {
+                return 0;
+            }
             UpdatePointerPosition(lParam);
             if (m_hoverClose) {
                 Hide();
                 return 0;
             }
             if (m_hoverClear) {
-                m_doc.Clear();
+                if (m_doc.Clear()) {
+                    PulseOrb(1.8f);
+                }
                 RenderFrame();
                 return 0;
             }
@@ -320,13 +340,16 @@ LRESULT OverlayWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
                 SetCapture(m_hwnd);
                 m_isDrawing = true;
                 m_doc.BeginStroke(m_cursorPos, 1.0f, m_elapsedTime, m_activeColor, m_activeWidth,
-                                  ToolType::Ink);
+                                  m_activeTool, false);
                 RenderFrame();
             }
             return 0;
         }
 
         case WM_LBUTTONUP:
+            if (m_activePenId != 0) {
+                return 0;
+            }
             if (m_isDrawing) {
                 m_doc.EndStroke();
                 m_isDrawing = false;
@@ -363,6 +386,7 @@ LRESULT OverlayWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             const short delta = GET_WHEEL_DELTA_WPARAM(wParam);
             const float step = (delta > 0) ? 0.8f : -0.8f;
             m_activeWidth = Clamp(m_activeWidth + step, 1.5f, 18.0f);
+            PulseOrb(0.35f);
             RenderFrame();
             return 0;
         }
@@ -383,6 +407,7 @@ LRESULT OverlayWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_CAPTURECHANGED:
+        case WM_POINTERCAPTURECHANGED:
             if (m_isDrawing) {
                 m_doc.EndStroke();
                 m_isDrawing = false;
@@ -391,9 +416,89 @@ LRESULT OverlayWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
                 m_doc.EndEraseSession();
                 m_isErasing = false;
             }
+            m_activePenId = 0;
             return 0;
     }
     return DefWindowProcW(m_hwnd, msg, wParam, lParam);
+}
+
+bool OverlayWindow::HandlePenPointerMessage(UINT msg, WPARAM wParam) {
+    const UINT32 pointerId = GET_POINTERID_WPARAM(wParam);
+    POINTER_INPUT_TYPE type = PT_POINTER;
+    if (!GetPointerType(pointerId, &type) || type != PT_PEN) {
+        return false;  // Let mouse/touch flow through normal Win32 handlers.
+    }
+
+    POINTER_PEN_INFO penInfo{};
+    if (!GetPointerPenInfo(pointerId, &penInfo)) {
+        return false;
+    }
+
+    m_cursorInside = true;
+    m_cursorPos = ScreenPxToDip(penInfo.pointerInfo.ptPixelLocation);
+    const CanvasLayout layout = CanvasLayout::Compute(m_gfx.LogicalWidth(), m_gfx.LogicalHeight());
+    m_hoverClose = layout.closeBtn.Contains(m_cursorPos);
+    m_hoverClear = layout.clearBtn.Contains(m_cursorPos);
+
+    const float pressure = Clamp(static_cast<float>(penInfo.pressure) / 1024.0f, 0.08f, 1.0f);
+    const bool penEraser = ((penInfo.penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED)) != 0);
+
+    if (msg == WM_POINTERDOWN) {
+        if (m_hoverClose) {
+            Hide();
+            return true;
+        }
+        if (m_hoverClear) {
+            if (m_doc.Clear()) {
+                PulseOrb(1.8f);
+            }
+            RenderFrame();
+            return true;
+        }
+        if (m_cursorPos.y > CanvasLayout::kHeaderHeight) {
+            m_activePenId = pointerId;
+            if (penEraser) {
+                m_isErasing = true;
+                m_doc.BeginEraseSession();
+                m_doc.EraseNear(m_cursorPos, kEraseRadiusDip);
+            } else {
+                m_isDrawing = true;
+                m_doc.BeginStroke(m_cursorPos, pressure, m_elapsedTime, m_activeColor, m_activeWidth,
+                                  m_activeTool, true);
+            }
+            RenderFrame();
+            return true;
+        }
+        return false;
+    }
+
+    if (msg == WM_POINTERUPDATE) {
+        if (m_activePenId == pointerId) {
+            if (m_isDrawing) {
+                m_doc.AppendStrokePoint(m_cursorPos, pressure, m_elapsedTime);
+            } else if (m_isErasing) {
+                m_doc.EraseNear(m_cursorPos, kEraseRadiusDip);
+            }
+        }
+        RenderFrame();
+        return true;
+    }
+
+    if (msg == WM_POINTERUP && m_activePenId == pointerId) {
+        if (m_isDrawing) {
+            m_doc.EndStroke();
+            m_isDrawing = false;
+        }
+        if (m_isErasing) {
+            m_doc.EndEraseSession();
+            m_isErasing = false;
+        }
+        m_activePenId = 0;
+        RenderFrame();
+        return true;
+    }
+
+    return false;
 }
 
 LRESULT OverlayWindow::HandleNcHitTest(LPARAM lParam) const {
@@ -426,7 +531,7 @@ LRESULT OverlayWindow::HandleNcHitTest(LPARAM lParam) const {
         return HTCLIENT;
     }
     if (dip.y <= CanvasLayout::kHeaderHeight) {
-        return HTCAPTION;  // Smooth native window drag
+        return HTCAPTION;
     }
     return HTCLIENT;
 }
@@ -440,36 +545,48 @@ void OverlayWindow::HandleKeyDown(WPARAM vk) {
         return;
     }
     if (ctrl && vk == 'Z') {
-        if (shift) {
-            m_doc.Redo();
-        } else {
-            m_doc.Undo();
+        const bool ok = shift ? m_doc.Redo() : m_doc.Undo();
+        if (ok) {
+            PulseOrb(1.1f);
         }
         RenderFrame();
         return;
     }
     if (ctrl && vk == 'Y') {
-        m_doc.Redo();
+        if (m_doc.Redo()) {
+            PulseOrb(1.1f);
+        }
         RenderFrame();
         return;
     }
     if (ctrl && vk == VK_DELETE) {
-        m_doc.Clear();
+        if (m_doc.Clear()) {
+            PulseOrb(1.8f);
+        }
+        RenderFrame();
+        return;
+    }
+    if (vk == 'H') {
+        m_activeTool = (m_activeTool == ToolType::Highlighter) ? ToolType::Ink : ToolType::Highlighter;
+        PulseOrb(0.85f);
         RenderFrame();
         return;
     }
     if (vk >= '1' && vk <= '4') {
         m_activeColor = kPalette[vk - '1'];
+        PulseOrb(0.95f);
         RenderFrame();
         return;
     }
     if (vk == VK_OEM_4) {  // '['
         m_activeWidth = Clamp(m_activeWidth - 1.0f, 1.5f, 18.0f);
+        PulseOrb(0.35f);
         RenderFrame();
         return;
     }
     if (vk == VK_OEM_6) {  // ']'
         m_activeWidth = Clamp(m_activeWidth + 1.0f, 1.5f, 18.0f);
+        PulseOrb(0.35f);
         RenderFrame();
         return;
     }
@@ -502,6 +619,7 @@ void OverlayWindow::HandleTick() {
     m_scaleSpring.Step(dt);
     m_offsetYSpring.Step(dt);
     m_alphaSpring.Step(dt);
+    m_orbEnergySpring.Step(dt);
 
     RenderFrame();
 }
@@ -513,6 +631,7 @@ void OverlayWindow::RenderFrame() {
     RenderState state{};
     state.document = &m_doc;
     state.activeColor = m_activeColor;
+    state.activeTool = m_activeTool;
     state.activeWidth = m_activeWidth;
     state.cursorPos = m_cursorPos;
     state.cursorInside = m_cursorInside;
@@ -520,6 +639,7 @@ void OverlayWindow::RenderFrame() {
     state.hoverClear = m_hoverClear;
     state.isDrawing = m_isDrawing;
     state.isErasing = m_isErasing;
+    state.orbEnergy = std::max(0.0f, m_orbEnergySpring.value);
     state.entranceAlpha = m_alphaSpring.value;
     state.entranceScale = m_scaleSpring.value;
     state.entranceOffsetY = m_offsetYSpring.value;
@@ -531,6 +651,12 @@ void OverlayWindow::RenderFrame() {
 Vec2 OverlayWindow::ClientPxToDip(LPARAM lParam) const noexcept {
     const float inv = 1.0f / DpiScale();
     return {static_cast<float>(GET_X_LPARAM(lParam)) * inv, static_cast<float>(GET_Y_LPARAM(lParam)) * inv};
+}
+
+Vec2 OverlayWindow::ScreenPxToDip(POINT pt) const noexcept {
+    ScreenToClient(m_hwnd, &pt);
+    const float inv = 1.0f / DpiScale();
+    return {static_cast<float>(pt.x) * inv, static_cast<float>(pt.y) * inv};
 }
 
 }  // namespace wkak

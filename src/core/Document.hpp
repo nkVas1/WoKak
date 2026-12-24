@@ -27,6 +27,7 @@ struct Stroke {
     ColorRGBA color = ColorRGBA::FromHex(0x38BDF8);
     float baseWidth = 3.0f;
     ToolType tool = ToolType::Ink;
+    bool hasPressure = false;
 };
 
 struct TextNode {
@@ -47,7 +48,7 @@ public:
     static constexpr size_t kMaxHistory = 64;
 
     void BeginStroke(const Vec2& pos, float pressure, float timestamp, const ColorRGBA& color,
-                     float baseWidth, ToolType tool = ToolType::Ink);
+                     float baseWidth, ToolType tool = ToolType::Ink, bool hasPressure = false);
     void AppendStrokePoint(const Vec2& pos, float pressure, float timestamp);
     void EndStroke();
     void CancelActiveStroke() noexcept;
