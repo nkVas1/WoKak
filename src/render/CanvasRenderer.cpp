@@ -2,16 +2,17 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cwchar>
 
 namespace wkak {
 
 namespace {
 
-constexpr D2D1_COLOR_F ToD2D(const ColorRGBA& c, float alphaMul = 1.0f) noexcept {
+inline D2D1_COLOR_F ToD2D(const ColorRGBA& c, float alphaMul = 1.0f) noexcept {
     return D2D1::ColorF(c.r, c.g, c.b, Clamp(c.a * alphaMul, 0.0f, 1.0f));
 }
 
-constexpr D2D1_COLOR_F Hex(uint32_t rgb, float alpha = 1.0f) noexcept {
+inline D2D1_COLOR_F Hex(uint32_t rgb, float alpha = 1.0f) noexcept {
     return ToD2D(ColorRGBA::FromHex(rgb, alpha));
 }
 
