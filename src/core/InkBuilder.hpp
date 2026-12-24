@@ -20,7 +20,7 @@ private:
 
     static std::vector<Sample> ResampleSmooth(const Stroke& stroke, bool isComplete);
     static void AppendSemicircleCap(std::vector<Vec2>& out, const Vec2& center, const Vec2& startNormal,
-                                    float radius, int segments);
+                                    const Vec2& outDir, float radius, int segments);
 };
 
 }  // namespace wkak

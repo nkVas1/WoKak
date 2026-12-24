@@ -135,6 +135,15 @@ void TestInkRibbonBuilder() {
     }
     // Faster flick must yield a sleeker ribbon than slow deliberate stroke.
     CHECK(fastPoly.size() > 0 && maxSlowY > maxFastY);
+
+    bool extendsPastStart = false;
+    bool extendsPastEnd = false;
+    for (const auto& p : slowPoly) {
+        if (p.x < -0.5f) extendsPastStart = true;
+        if (p.x > 40.5f) extendsPastEnd = true;
+    }
+    CHECK(extendsPastStart);
+    CHECK(extendsPastEnd);
 }
 
 }  // namespace

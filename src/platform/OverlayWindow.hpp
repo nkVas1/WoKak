@@ -39,6 +39,7 @@ private:
     [[nodiscard]] Vec2 ClientPxToDip(LPARAM lParam) const noexcept;
     [[nodiscard]] Vec2 ScreenPxToDip(POINT pt) const noexcept;
     [[nodiscard]] float DpiScale() const noexcept { return m_dpi / 96.0f; }
+    [[nodiscard]] float CurrentTimeSec() const noexcept;
 
     HWND m_hwnd = nullptr;
     float m_dpi = 96.0f;
@@ -65,6 +66,7 @@ private:
     Spring1D m_offsetYSpring;
     Spring1D m_alphaSpring;
     Spring1D m_orbEnergySpring;
+    std::chrono::steady_clock::time_point m_startClock{};
     std::chrono::steady_clock::time_point m_lastTick{};
     float m_elapsedTime = 0.0f;
 };

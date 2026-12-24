@@ -94,6 +94,7 @@ bool OverlayWindow::Create(HINSTANCE hInstance) {
     m_offsetYSpring = {0.0f, 0.0f, 0.0f, 460.0f, 29.0f};
     m_alphaSpring = {1.0f, 0.0f, 1.0f, 380.0f, 32.0f};
     m_orbEnergySpring = {0.0f, 0.0f, 0.0f, 180.0f, 16.0f};
+    m_startClock = std::chrono::steady_clock::now();
 
     return true;
 }
@@ -305,7 +306,7 @@ LRESULT OverlayWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             UpdatePointerPosition(lParam);
             if (m_isDrawing) {
-                m_doc.AppendStrokePoint(m_cursorPos, 1.0f, m_elapsedTime);
+                m_doc.AppendStrokePoint(m_cursorPos, 1.0f, CurrentTimeSec());
             } else if (m_isErasing) {
                 m_doc.EraseNear(m_cursorPos, kEraseRadiusDip);
             }
@@ -339,7 +340,7 @@ LRESULT OverlayWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (m_cursorPos.y > CanvasLayout::kHeaderHeight && !m_isErasing) {
                 SetCapture(m_hwnd);
                 m_isDrawing = true;
-                m_doc.BeginStroke(m_cursorPos, 1.0f, m_elapsedTime, m_activeColor, m_activeWidth,
+                m_doc.BeginStroke(m_cursorPos, 1.0f, CurrentTimeSec(), m_activeColor, m_activeWidth,
                                   m_activeTool, false);
                 RenderFrame();
             }
@@ -463,7 +464,7 @@ bool OverlayWindow::HandlePenPointerMessage(UINT msg, WPARAM wParam) {
                 m_doc.EraseNear(m_cursorPos, kEraseRadiusDip);
             } else {
                 m_isDrawing = true;
-                m_doc.BeginStroke(m_cursorPos, pressure, m_elapsedTime, m_activeColor, m_activeWidth,
+                m_doc.BeginStroke(m_cursorPos, pressure, CurrentTimeSec(), m_activeColor, m_activeWidth,
                                   m_activeTool, true);
             }
             RenderFrame();
@@ -475,7 +476,7 @@ bool OverlayWindow::HandlePenPointerMessage(UINT msg, WPARAM wParam) {
     if (msg == WM_POINTERUPDATE) {
         if (m_activePenId == pointerId) {
             if (m_isDrawing) {
-                m_doc.AppendStrokePoint(m_cursorPos, pressure, m_elapsedTime);
+                m_doc.AppendStrokePoint(m_cursorPos, pressure, CurrentTimeSec());
             } else if (m_isErasing) {
                 m_doc.EraseNear(m_cursorPos, kEraseRadiusDip);
             }
@@ -646,6 +647,10 @@ void OverlayWindow::RenderFrame() {
     state.elapsedTime = m_elapsedTime;
 
     m_renderer.Render(m_gfx, state);
+}
+
+float OverlayWindow::CurrentTimeSec() const noexcept {
+    return std::chrono::duration<float>(std::chrono::steady_clock::now() - m_startClock).count();
 }
 
 Vec2 OverlayWindow::ClientPxToDip(LPARAM lParam) const noexcept {
