@@ -101,7 +101,7 @@ void CanvasRenderer::Render(GraphicsDevice& gfx, const RenderState& state) {
 
     // Clip ink neatly below the top bar.
     const D2D1_RECT_F canvasClip = D2D1::RectF(0.0f, CanvasLayout::kHeaderHeight, w, h);
-    ctx->PushAxisAlignedClip(canvasClip, D2D1_ANTIALIAS_MODE_PER_PIXEL);
+    ctx->PushAxisAlignedClip(canvasClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     if (state.document) {
         for (const auto& stroke : state.document->Strokes()) {
