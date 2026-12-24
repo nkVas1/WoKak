@@ -25,6 +25,7 @@ public:
     [[nodiscard]] ID2D1DeviceContext* D2DContext() const noexcept { return m_d2dContext.Get(); }
     [[nodiscard]] IDWriteFactory* DWriteFactory() const noexcept { return m_dwriteFactory.Get(); }
     [[nodiscard]] ID3D11Device* D3DDevice() const noexcept { return m_d3dDevice.Get(); }
+    [[nodiscard]] ID3D11DeviceContext* D3DContext() const noexcept { return m_d3dContext.Get(); }
     [[nodiscard]] float Dpi() const noexcept { return m_dpi; }
     [[nodiscard]] float LogicalWidth() const noexcept { return static_cast<float>(m_widthPx) * (96.0f / m_dpi); }
     [[nodiscard]] float LogicalHeight() const noexcept { return static_cast<float>(m_heightPx) * (96.0f / m_dpi); }
