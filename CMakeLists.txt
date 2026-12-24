@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.20)
 
 project(WoKak
     VERSION 0.1.0
@@ -33,7 +33,6 @@ if(MSVC)
         NOMINMAX
         _WIN32_WINNT=0x0A00
         WINVER=0x0A00
-        NTDDI_VERSION=0x0A00000C
     )
 endif()
 
